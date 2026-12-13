@@ -1,0 +1,3 @@
+# keep the un-hardened original backup out of the published repo
+slowhttp.original.bak
+.DS_Store
