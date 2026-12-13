@@ -92,7 +92,7 @@ To run the tool, you must provide the target IP or domain, and optionally the po
 ./slowhttp 192.168.1.50 8080
 ```
 
-# Recommended mitigations (by [ChatGPT](https://chatgpt.com/)
+# Recommended mitigations (by [ChatGPT](https://chatgpt.com/))
 
 ## 1. Configure request timeouts
 
