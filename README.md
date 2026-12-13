@@ -1,164 +1,174 @@
-# slowhttp — LAB-SAFE slow-HTTP test harness
+# Slow HTTP DoS Attack tool
 
-A small GUI front-end for [`slowhttptest`](https://github.com/shekyan/slowhttptest)
-that runs staggered, independent **waves** of slow-HTTP connections while probing
-the target's availability in real time. It's a teaching / resilience-testing tool:
-use it to see how *your own* servers behave under Slowloris-style slow-HTTP
-pressure, and to validate your mitigations (connection limits, timeouts, reverse-proxy
-buffering, mod_reqtimeout, etc.).
+# ⚠️DISCLAIMER⚠️
 
----
+**This tool is intended solely for authorized security testing, red team exercises, and educational purposes. The author does not endorse or condone any unauthorized or illegal use of this software.**
 
-## ⚠️ Read this first — authorized, private-network use only
+**Users are solely responsible for ensuring that their use of this tool complies with applicable laws and regulations and that they have proper authorization before conducting any testing. The author assumes no responsibility or liability for any misuse, damage, or consequences resulting from the use of this software.**
 
-This tool **generates denial-of-service traffic**. Pointing it at infrastructure
-you do not own, or do not have **explicit written permission** to test, is illegal
-in most jurisdictions (U.S. Computer Fraud and Abuse Act, UK Computer Misuse Act,
-and equivalents worldwide) and can cause real outages and real harm.
 
-**This edition is deliberately restricted to your own lab network.** It refuses to
-target public / globally-routable IP addresses. It will only run against:
 
-- **loopback** — `127.0.0.0/8`, `::1`
-- **private (RFC 1918 / ULA)** — `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`
-- **link-local** — `169.254.0.0/16`, `fe80::/10`
+# Description
 
-Any public address — or a hostname that resolves to one — is a **hard refusal**.
-The guard runs in two places: in the launcher *before* the GUI opens, and again
-inside the GUI *every single time you press Start*, so editing the target field
-can't slip a public IP past it.
+## What is Slow HTTP DoS?
 
-> The safeguard is intentional and is part of what makes this safe to publish and
-> run. It is not a "default you turn off" — it's the boundary that keeps the tool
-> inside authorized lab testing. Every legitimate lab target (loopback, private,
-> link-local) is already permitted, so the guard does not get in the way of real
-> authorized work. **You are solely responsible for how you use this software.**
+Slow HTTP DoS (Slowloris) attacks are denial-of-service attacks against web servers that cause a large number of open connections by keeping HTTP requests open for a long time. Thread-based servers such as Apache and Microsoft IIS are vulnerable to Slowloris but event-based servers such as nginx are not. (Muscat, 2017)
 
-No warranty of any kind. See [LICENSE](LICENSE).
+## About this program
 
----
+This program uses [slowhttptest](https://github.com/shekyan/slowhttptest/) by [Sergey Shekyan](https://github.com/shekyan) with fine-tuned parameters and an original attack technique called the Relay Race technique and exhausts the timeout defense against traditional Slow HTTP Dos.
 
-## What it does
 
-- Spawns independent `slowhttptest` "waves" on a stagger (e.g. a new 800-connection
-  wave every 30 s, each living ~90 s) to sustain pressure without one giant run.
-- Continuously probes the target with `curl` and shows a live **YES/NO availability**
-  readout, a rolling timeline, and a "NO duty cycle" so you can quantify downtime.
-- Lets you tune connections, rate, interval, per-wave lifetime, and stagger from a GUI.
 
----
+# The Relay Race
 
-## Requirements
+## The Traditional Defense and the Limitation of Normal Slowhttptest
 
-- `python3` (3.8+) with the **tkinter** module
-- `curl`
-- `slowhttptest`
+Traditional server defenses against Slowloris attacks—such as Apache's `RequestReadTimeout` or Nginx's `client_header_timeout—rely` on aggressive timeout sweeps. They monitor how long a connection has been open and how much data it has sent. If a connection is idle for too long, the server executes a sweep, instantly terminating a massive batch of the attacker's sockets to free up its worker pool. A normal, single-process Slowhttptest attack fails against this defense because when the server executes its sweep, the attacker's machine cannot replace the killed connections fast enough. The sudden drop in active sockets leaves a momentary gap where the server's worker pool is freed up, allowing legitimate users to slip through.
 
----
+## How the Relay Race Works
 
-## Installation
+The Relay Race technique defeats the sweep by abandoning the idea of a single, continuous attack. Instead of one massive pool of connections that all die at the exact same moment, the script spawns multiple independent, overlapping waves. For example, a new wave of 800 connections is launched every 30 seconds, and each wave is configured to live for exactly 90 seconds. Crucially, these waves are completely independent—they never cut each other off, and the script allows each one to live out its full natural lifespan before it dies. At any given time, there are exactly three distinct waves actively slamming into the target simultaneously.
 
-### Linux
+## Why It Exhausts the Traditional Defense
 
-**Debian / Ubuntu / Kali / Raspberry Pi OS**
-```bash
+Because of the staggered timing, the server is never given a moment to breathe. When the server's timeout sweep fires and kills Wave 1 at the 90-second mark, Wave 2 and Wave 3 have already been ramping up for 60 and 30 seconds, respectively. They are fully entrenched in the server's worker pool. The exact moment the server frees up resources by killing Wave 1, Wave 4 is spawned to instantly take its place. The Relay Race acts like a perpetual treadmill: the server spends all its CPU cycles desperately trying to sweep the oldest connections, but the continuous influx of overlapping fresh connections ensures the queue never drains, leading to permanent resource exhaustion and locking out all other legitimate traffic.
+
+
+# Installation
+
+
+## Install dependencies
+
+### Debian / Ubuntu
+
+```
 sudo apt update
-sudo apt install -y python3 python3-tk curl slowhttptest
+sudo apt install python3 python3-tk curl slowhttptest
 ```
 
-**Fedora / RHEL / CentOS Stream / Rocky / Alma**
-```bash
-sudo dnf install -y python3 python3-tkinter curl slowhttptest
-# older RHEL/CentOS: use `yum` instead of `dnf`
+### Fedora / RHEL / Rocky / AlmaLinux
+
+```
+# Fedora
+sudo dnf install python3 python3-tkinter curl
+
+# RHEL / Rocky / AlmaLinux (requires EPEL)
+sudo dnf install epel-release
+sudo dnf install slowhttptest
 ```
 
-**Arch / Manjaro**
-```bash
-sudo pacman -S --needed python tk curl
-# slowhttptest is in the AUR:
-#   yay -S slowhttptest     # or your preferred AUR helper
+### Arch Linux
+
+```
+sudo pacman -S python tk curl slowhttptest
 ```
 
-**openSUSE**
-```bash
-sudo zypper install -y python3 python3-tk curl slowhttptest
+### MacOS
+
 ```
-
-**If `slowhttptest` isn't packaged for your distro**, build it from source:
-```bash
-sudo apt install -y git build-essential autoconf automake libssl-dev   # Debian/Ubuntu build deps
-git clone https://github.com/shekyan/slowhttptest.git
-cd slowhttptest
-./configure && make
-sudo make install
-```
-
-Then get this tool and run it:
-```bash
-git clone https://github.com/orangetheorange/slowhttp-lab.git
-cd slowhttp-lab
-chmod +x slowhttp
-./slowhttp 127.0.0.1 8080
-```
-
-> On a headless Linux box the Tkinter GUI needs an X/Wayland display. Run it on a
-> desktop session, or forward X over SSH with `ssh -X`. The `--check` mode (below)
-> works headless with no display.
-
-### macOS
-
-```bash
 brew install python-tk curl slowhttptest
+```
+
+## Run the script
+
+```
+git clone https://github.com/orangetheorange/slowhttp-attack
+cd slowhttp-attack
 chmod +x slowhttp
-./slowhttp 127.0.0.1 8080
-```
-(`python3` comes with the Homebrew `python-tk` formula / Xcode command line tools.)
-
----
-
-## Usage
-
-```text
-./slowhttp <host_or_ip> [port]   Launch the GUI, pre-filled with this target
-./slowhttp --check <host_or_ip>  Validate a target against the guard and exit
-                                 (no traffic is ever sent)
-./slowhttp --help                Show help
 ```
 
-Typical lab flow:
+# Usage
 
-1. Stand up the service you want to test on your lab box, e.g. `127.0.0.1:8080`
-   or a VM at `192.168.56.10`.
-2. `./slowhttp 192.168.56.10 443` — the guard checks the target, then the GUI opens.
-3. Set your wave profile, press **Start**, confirm the authorization prompt.
-4. Watch the availability timeline. Press **Stop** to tear down all waves.
+To run the tool, you must provide the target IP or domain, and optionally the port (which defaults to 443 if omitted).
 
-### Verifying the guard yourself
-
-```bash
-$ ./slowhttp --check 192.168.1.10
-[guard] ALLOW  — 192.168.1.10 -> 192.168.1.10 [private]
-
-$ ./slowhttp --check 8.8.8.8
-[guard] REFUSE — 8.8.8.8 -> 8.8.8.8 [PUBLIC]
-[guard] This LAB-SAFE build only targets loopback/private/link-local hosts.
+```
+./slowhttp <target_ip_or_domain> <port>
 ```
 
----
+## Example
 
-## Defending against this
+```
+./slowhttp 192.168.1.50 8080
+```
 
-If your service falls over under this tool, that's the finding. Mitigations to test:
+# Recommended mitigations (by [ChatGPT](https://chatgpt.com/)
 
-- Set aggressive header/body read timeouts (nginx `client_header_timeout`,
-  Apache `mod_reqtimeout`, `RequestReadTimeout`).
-- Cap concurrent connections per client IP at the edge / reverse proxy.
-- Put a buffering reverse proxy or CDN/WAF in front of slow backends.
-- Raise and monitor the server's max worker/connection pool and file-descriptor limits.
+## 1. Configure request timeouts
 
----
+Use the controls appropriate to the actual server and version. For
+example:
 
-## License
+-   **Apache HTTP Server:** Review `mod_reqtimeout` and its
+    `RequestReadTimeout` directive. It supports timeouts and minimum
+    data-rate requirements for receiving request headers and bodies
+    (Apache Software Foundation, n.d.).
+-   **NGINX:** Review `client_header_timeout` and `client_body_timeout`.
+    These directives limit the time between successive read operations;
+    they should be combined with connection limits and suitable upstream
+    controls (NGINX, n.d.).
+-   **Microsoft IIS:** Review request filtering and the applicable
+    connection and request limits for the deployed IIS and Windows
+    Server versions. IIS request filtering can impose limits on request
+    headers and other request components (Microsoft, n.d.).
 
-MIT — see [LICENSE](LICENSE). Provided **as is**, with **no warranty**, for
-authorized testing and education only.
+Do not copy timeout values blindly. Choose values based on legitimate
+client behavior, application request sizes, network conditions, and
+service-level requirements. Test changes in a staging environment before
+deploying them.
+
+## 2. Apply connection and resource limits
+
+Set sensible limits for:
+
+-   Concurrent connections per source and across the whole service.
+-   Maximum request-header size and number of headers.
+-   Maximum request-body size.
+-   Application worker counts, queues, and file descriptors.
+-   Idle keep-alive connections and connection lifetime, where
+    supported.
+
+Per-IP limits need care: many legitimate users may share one public IP
+address through corporate networks, mobile carriers, or public Wi-Fi.
+Combine per-source controls with global limits and behavioral signals.
+
+## 3. Put a reverse proxy or load balancer in front
+
+A reverse proxy can absorb client connections and apply request-read
+limits before traffic reaches application workers. Ensure that the proxy
+itself is configured with connection, timeout, and resource limits;
+otherwise, it may simply become the new bottleneck. Restrict direct
+public access to the origin server so clients cannot bypass the proxy.
+
+## 4. Detect sustained connection pressure
+
+Monitor and alert on:
+
+-   A rising number of incomplete or long-lived requests.
+-   High connection counts relative to normal traffic.
+-   Worker or event-loop saturation.
+-   File-descriptor and memory pressure.
+-   Increased request latency, connection failures, and 5xx responses.
+-   A mismatch between incoming connection rates and completed requests.
+
+Use baselines and multiple indicators. A high connection count alone is
+not proof of an attack.
+
+## 5. Validate defenses safely
+
+Conduct validation only against systems for which you have explicit
+authorization. Prefer a staging environment with representative
+configuration and resource limits. Establish a low-impact test plan,
+define stop conditions, coordinate with the service owner, and monitor
+both the server and upstream network components. Stop immediately if
+service quality degrades beyond the agreed threshold.
+
+A successful defense should not merely terminate old connections. It
+should maintain service availability under sustained connection pressure
+while allowing legitimate clients to complete requests.
+
+# Citations
+
+ReferencesCayol, R. (2025, March 19). What is a slow HTTP attack? Types and security best practices. Vaadata. Vaadata - Your Expert Partner in Offensive Security. https://www.vaadata.com/en/blog/what-is-a-slow-http-attack-types-and-security-best-practices/
+
+Muscat, I. (2017, October 4). How to mitigate slow HTTP DoS attacks in apache HTTP server | acunetix. Acunetix. https://www.acunetix.com/blog/articles/slow-http-dos-attacks-mitigate-apache-http-server/
