@@ -29,7 +29,7 @@ STAGGER="45"      # Time between spawning new waves
 
 echo "=================================================="
 echo " STARTING RELAY RACE (NO GUI)"
-echo " Target:  $URL (Resolved to $RESOLVED_IP)"
+echo " Target:  $URL"
 echo " Params:  -c $C_CONNS, -x ${X_DURATION}s, Stagger ${STAGGER}s"
 echo "=================================================="
 echo " Press Ctrl-C to stop."
